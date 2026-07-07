@@ -1,119 +1,72 @@
-"""
-Main Program
-Runs all SEO Schema Checkers
-"""
-
-from M21_article_author_schema import check_article_author_schema
-from M22_FAQPage_Schema_Checker import check_faq_schema
-from M26_organization_Schema import check_organization_schema
-from M24_dataset_schema import check_dataset_schema
-from M29_JSON_LD_schema import check_jsonld
+import importlib.util
+from pathlib import Path
+from utils.helpers import build_site_data
 
 
-def print_report(title, report):
-    print("\n" + "=" * 60)
-    print(title)
-    print("=" * 60)
-
-    for key, value in report.items():
-        print(f"{key}: {value}")
+PLUGINS_DIR = Path(__file__).resolve().parent / "plugins"
 
 
-def run_checker(label, checker, context):
-    """
-    Run one checker safely so one failure does not stop others.
-    """
-    try:
-        return checker(context)
-    except Exception as error:
-        return {
-            "factor": label,
-            "status": "Failed",
-            "error": str(error)
-        }
+def load_plugins():
+    plugins = []
+
+    # walk through every cluster folder inside plugins/
+    for cluster in PLUGINS_DIR.iterdir():
+        if not cluster.is_dir():
+            continue
+
+        # walk through every metric folder inside the cluster
+        for metric_folder in cluster.iterdir():
+            if not metric_folder.is_dir():
+                continue
+
+            # look for the main_metric_XX.py file inside the metric folder
+            for file in metric_folder.glob("main_metric_*.py"):
+                spec = importlib.util.spec_from_file_location(file.stem, file)
+                module = importlib.util.module_from_spec(spec)
+                try:
+                    spec.loader.exec_module(module)
+                    if hasattr(module, "run"):
+                        plugins.append(module)
+                except Exception as e:
+                    print(f"Failed to load {file.name}: {e}")
+
+    return plugins
 
 
-def main():
+def run_analysis(url, keyword="", keywords=None, competitor_url=""):
+    site_data = build_site_data(url, keyword, keywords, competitor_url)
 
-    print("=" * 60)
-    print("SEO SCHEMA ANALYZER")
-    print("=" * 60)
+    plugins = load_plugins()
+    results = []
 
-    # Website URL
-    website = input("\nEnter Website URL: ").strip()
+    for plugin in plugins:
+        try:
+            result = plugin.run(site_data)
+            results.append(result)
+        except Exception as e:
+            results.append({
+                "factor": getattr(plugin, "__name__", "Unknown"),
+                "score": None,
+                "status": "Error",
+                "details": {},
+                "recommendations": [],
+                "error": str(e)
+            })
 
-    # Optional inputs
-    keyword = input("Enter Primary Keyword (optional): ").strip()
-
-    keywords_input = input(
-        "Enter Multiple Keywords (comma separated, optional): "
-    ).strip()
-
-    competitor_url = input(
-        "Enter Competitor URL (optional): "
-    ).strip()
-
-    keywords = []
-
-    if keywords_input:
-        keywords = [
-            keyword.strip()
-            for keyword in keywords_input.split(",")
-            if keyword.strip()
-        ]
-
-    # Shared context for all plugins
-    context = {
-        "url": website,
-        "keyword": keyword,
-        "keywords": keywords,
-        "competitor_url": competitor_url
-    }
-
-    print("\nRunning Analysis...\n")
-
-    # Run all schema checkers through main.py
-    article_report = run_checker(
-        "M21 - Article + Author Schema",
-        check_article_author_schema,
-        context
-    )
-
-    faq_report = run_checker(
-        "M22 - FAQPage Schema",
-        check_faq_schema,
-        context
-    )
-
-    dataset_report = run_checker(
-        "M24 - Dataset Schema",
-        check_dataset_schema,
-        context
-    )
-
-    organization_report = run_checker(
-        "M26 - Organization Schema",
-        check_organization_schema,
-        context
-    )
-
-    jsonld_report = run_checker(
-        "M29 - JSON-LD Validation",
-        check_jsonld,
-        context
-    )
-
-    # Display reports
-    print_report("M21 - Article + Author Schema", article_report)
-
-    print_report("M22 - FAQPage Schema", faq_report)
-
-    print_report("M24 - Dataset Schema", dataset_report)
-
-    print_report("M26 - Organization Schema", organization_report)
-
-    print_report("M29 - JSON-LD Validation", jsonld_report)
+    return results
 
 
 if __name__ == "__main__":
-    main()
+    url = input("Enter URL to analyze: ").strip()
+    keyword = input("Enter keyword (optional): ").strip()
+    results = run_analysis(url, keyword)
+
+    print("\n" + "=" * 60)
+    for result in results:
+        print(f"\n{result['factor']}")
+        print(f"  Score  : {result['score']}")
+        print(f"  Status : {result['status']}")
+        if result.get("recommendations"):
+            for rec in result["recommendations"]:
+                print(f"  → {rec}")
+    print("\n" + "=" * 60)
